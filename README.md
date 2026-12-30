@@ -58,7 +58,7 @@ Contains the Arduino sketches and supporting code for the two main control modul
 
 ---
 
-## ⚙️ Hardware Summary
+##  Hardware Summary
 
 | Component | Description | MCU |
 |------------|--------------|-----|
@@ -69,7 +69,7 @@ Contains the Arduino sketches and supporting code for the two main control modul
 
 ---
 
-## 🚀 Getting Started
+##  Getting Started
 
 ### 1. Clone the repository
 ```bash
@@ -90,7 +90,7 @@ When powered, the system initializes the display, waits for valid weapon connect
 
 ---
 
-## 🔧 Dependencies
+##  Dependencies
 
 - [Arduino IDE](https://www.arduino.cc/en/software)
 - [LedControl library](https://github.com/wayoda/LedControl)
@@ -100,14 +100,14 @@ When powered, the system initializes the display, waits for valid weapon connect
 
 ---
 
-## 📜 License
+##  License
 
 This project is open-source and released under the **MIT License**.  
 The `touch-handler` code includes or references portions from the [`three_weapon_box`](https://github.com/dkroeske/three_weapon_box) project, which is licensed under GPLv3.
 
 ---
 
-## 🙌 Acknowledgments
+##  Acknowledgments
 
 - **three_weapon_box** — for most of the foundational touch detection logic.  
 
