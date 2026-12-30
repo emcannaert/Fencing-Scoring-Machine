@@ -1,70 +1,49 @@
-//===========================================================================//
-//                                                                           //
-//  Desc:    Arduino Code to implement a fencing scoring apparatus           //
-//  Dev:     Wnew                                                            //
-//  Date:    Nov  2012                                                       //
-//  Updated: Sept 2015                                                       //
-//  Notes:   1. Basis of algorithm from digitalwestie on github. Thanks Mate //
-//           2. Used uint8_t instead of int where possible to optimise       //
-//           3. Set ADC prescaler to 16 faster ADC reads                     //
-//                                                                           //
-//  To do:   1. Could use shift reg on lights and mode LEDs to save pins     //
-//           2. Implement short circuit LEDs (already provision for it)      //
-//           3. Set up debug levels correctly                                //
-//                                                                           //
-// Alisdair: Code and ideas adapted from:                                              //
-// https://github.com/wnew/fencing_scoring_box/                              //
-// AND : https://www.instructables.com/Arduino-Fencing-Scoring-Apparatus/    //
-//                                                                           //
-//===========================================================================//
-//
-//  Alisdair - updates June 2020 to write to ESP8266 for remote display
-//  Alisdair - write codes for hits to serial for wireless display
-//  Alisdair - August 2020 - Sabre uppdated to 315 to hopefully sort out problems in outdoor damp conditions
-//  Alisdair - September 2020, tidying up weapon selection at start
-//  Alisdair - September 2020, adding addressable LED strips
 //============
 // #defines
 //============
+
+#include <SoftwareSerial.h>
+
 #define DEBUG 0
 #define BUZZERTIME  1000  // length of time the buzzer is kept on after a hit (ms)
 #define LIGHTTIME   3000  // length of time the lights are kept on after a hit (ms)
-#define BAUDRATE   115200  // baudrate of the serial debug interface
+#define BAUDRATE   9600  // baudrate of the serial debug interface
 
 // RGB LED STRIP or PANEL
 #include <FastLED.h>
 #define COLOR_ORDER GRB
-#define NUM_LEDS_PER_STRIP 10
-struct CRGB RedFencerLEDs[NUM_LEDS_PER_STRIP];
-struct CRGB GreenFencerLEDs[NUM_LEDS_PER_STRIP];
 
 //============
 // Pin Setup
 //============
-const uint8_t shortLEDA  =  8;    // Short Circuit A Light
-const uint8_t onTargetA  =  9;    // On Target A Light
-const uint8_t offTargetA = 10;    // Off Target A Light
-const uint8_t offTargetB = 11;    // Off Target B Light
-const uint8_t onTargetB  = 12;    // On Target B Light
-const uint8_t shortLEDB  = 13;    // Short Circuit A Light
+//const uint8_t shortLEDA  =  8;    // Short Circuit A Light // what do these do?
+//const uint8_t shortLEDB  = 13;    // Short Circuit A Light
 
-const uint8_t groundPinA = A0;    // Ground A pin - Analog
+
+
+// RED = LEFT = FENCER A, GREEN = RIGHT = FENCER B
+//const uint8_t groundPinA = A0;    // Ground A pin - Analog
 const uint8_t weaponPinA = A1;    // Weapon A pin - Analog
 const uint8_t lamePinA   = A2;    // Lame   A pin - Analog (Epee return path)
 const uint8_t lamePinB   = A3;    // Lame   B pin - Analog (Epee return path)
 const uint8_t weaponPinB = A4;    // Weapon B pin - Analog
-const uint8_t groundPinB = A5;    // Ground B pin - Analog
+//const uint8_t groundPinB = A5;    // Ground B pin - Analog
 
 const uint8_t modePin    =  2;        // Mode change button interrupt pin 0 (digital pin 2)
 const uint8_t buzzerPin  =  3;        // buzzer pin
 const uint8_t modeLeds[] = {4, 5, 6}; // LED pins to indicate weapon mode selected {f e s}
 
 
-const uint8_t HITLEFT_SB  = 12; //  left touch flag for scoreboard module
-const uint8_t HITRIGHT_SB = 11; // right touch flag for scoreboard module
-const uint8_t OTLEFT_SB   = 10; // left off target flag for scoreboard module
-const uint8_t OTRIGHT_SB  = 9; // right off target flag for scoreboard module
+const uint8_t leftLightSerialTx  = 8; //  PREVIOUSLY: HITLEFT_SB = left touch flag for scoreboard module
+const uint8_t leftLightSerialRx  = 7; // PREVIOUSLY: HITRIGHT_SB = right touch flag for scoreboard module
+
+const uint8_t rightLightSerialTx   = A0; 
+const uint8_t rightLightSerialRx   = A5; 
  
+//const uint8_t megaSerialTxPin   = 8; // PREVIOUSLY: OTLEFT_SB = left off target flag for scoreboard module
+//const uint8_t megaSerialRxPin   = 7; // PREVIOUSLY: OTRIGHT_SB = right off target flag for scoreboard module
+
+
 //=========================
 // values of analog reads
 //=========================
@@ -105,7 +84,8 @@ const uint8_t SABRE_MODE = 2;
 
 uint8_t currentMode = EPEE_MODE;  // otherwise the buzzer is irritating until two weapons are connected.
 
-bool modeJustChangedFlag = false;
+volatile bool modeJustChangedFlag = false;
+volatile unsigned long lastInterruptTime = 0;
 
 //=========
 // states
@@ -117,6 +97,19 @@ boolean hitOffTargA = false;
 boolean hitOnTargB  = false;
 boolean hitOffTargB = false;
 
+/*
+// old pin setup
+const uint8_t shortLEDA  =  8;    // Short Circuit A Light
+const uint8_t onTargetA  =  9;    // On Target A Light
+const uint8_t offTargetA = 10;    // Off Target A Light
+const uint8_t offTargetB = 11;    // Off Target B Light
+const uint8_t onTargetB  = 12;    // On Target B Light
+const uint8_t shortLEDB  = 13;    // Short Circuit A Light
+*/
+
+SoftwareSerial leftLightSerial(leftLightSerialRx, leftLightSerialTx); // need to create serial connections (read and write) to Mega and both colorduinos (send)
+SoftwareSerial rightLightSerial(rightLightSerialRx, rightLightSerialTx); 
+
 #ifdef TEST_ADC_SPEED
 long now;
 long loopCount = 0;
@@ -126,9 +119,12 @@ bool done = false;
 //================
 // Configuration
 //================
-void setup() {
+void setup() 
+{
 
   Serial.begin(BAUDRATE);
+  rightLightSerial.begin(BAUDRATE); //115200
+  leftLightSerial.begin(BAUDRATE); //115200
   // set the internal pullup resistor on modePin
   pinMode(modePin, INPUT_PULLUP);
 
@@ -139,53 +135,37 @@ void setup() {
   pinMode(modeLeds[2], OUTPUT);
 
   // set the light pins to outputs
-  pinMode(offTargetA, OUTPUT);
-  pinMode(offTargetB, OUTPUT);
-  pinMode(onTargetA,  OUTPUT);
-  pinMode(onTargetB,  OUTPUT);
-  pinMode(shortLEDA,  OUTPUT);
-  pinMode(shortLEDB,  OUTPUT);
+  //pinMode(shortLEDA,  OUTPUT);
+  //pinMode(shortLEDB,  OUTPUT);
   pinMode(buzzerPin,  OUTPUT);
 
+  //pinMode(A0, INPUT);
+  pinMode(A1, INPUT);
+  pinMode(A2, INPUT);
+
+  // Fencer B
+  pinMode(A3, INPUT);
+  pinMode(A4, INPUT);
+  //pinMode(A5, INPUT);
+
+  //pinMode(megaSerialTxPin, OUTPUT);
+
+  //leftLightSerial.begin(9600);   _____        
+
+  //rightLightSerial.begin(9600);   
+
+  //SoftwareSerial megaSerial(10, 2); 
+  //megaSerial.begin(9600);  
 
   // RGB LED STRIP
-
-  FastLED.addLeds<NEOPIXEL, 13>(RedFencerLEDs, NUM_LEDS_PER_STRIP);
-  FastLED.addLeds<NEOPIXEL, 8>(GreenFencerLEDs, NUM_LEDS_PER_STRIP);
-
-  testLights();
+  Serial.println("TESTING: Lights ");
+  
+  
+  //testLights();
 
   digitalWrite(modeLeds[currentMode], HIGH);
-
-  Serial.println("# WLFC 3 Weapon Scoring Box");
-  Serial.println("# =========================");
-  Serial.println();
-  Serial.println("-@                         ");
-  Serial.println(" J@p  ,                    ");
-  Serial.println("  )@@@N                    ");
-  Serial.println("*MNM%@      ,,,            ");
-  Serial.println("     ]@NM'*~```~^`'*Nw,    ");
-  Serial.println("   @'                  '@  ");
-  Serial.println("   C       ,,,gg@@ ,@`  ]  ");
-  Serial.println("   C     $@@@@@@@@@F    ]h ");
-  Serial.println("   [  ,g@@@@@@@@@@@p    ]` ");
-  Serial.println("   $  {$@@@@@@P?0@@@p   $  ");
-  Serial.println("   ]h ;#@@@@@@    5M~  ,C  ");
-  Serial.println("    $ 'N|%@@@@@        @   ");
-  Serial.println("     %   ?Mw$N@@      @    ");
-  Serial.println("      ]p     'k'    ,P     ");
-  Serial.println("       `%p        ;@*      ");
-  Serial.println("          ?W,  ,mP  k      ");
-  Serial.println("             ?`      Y     ");
-  Serial.println("                      '   ");
-
-  Serial.println();
-  Serial.println("version: 9 March 2021");
-  Serial.println();
-
-  Serial.print  ("# Mode : ");
-  Serial.println(currentMode);
-
+  
+  Serial.println("TESTING: Values reset");
   resetValues();
 
   // alisdair - choose mode before starting
@@ -198,6 +178,10 @@ void setup() {
   digitalWrite(modeLeds[2],  LOW);
   // turn on current mode light
   digitalWrite(modeLeds[currentMode],  HIGH);
+
+  Serial.print("TESTING: Lighting current mode ");
+  Serial.print(currentMode);
+  
   startloop = millis();
   while ( millis() - startloop <= 5000) 
   {
@@ -209,20 +193,19 @@ void setup() {
       else currentMode++;
 
       setModeLeds();
-      RGB_blue();
       startloop = millis();
 
       Serial.print("# Mode changed to: ");
       switch (currentMode) 
       {
         case 0:
-          Serial.println("Foil");
+          Serial.println("Mode is Foil");
           break;
         case 1:
-          Serial.println("Epee");
+          Serial.println("Mode is Epee");
           break;
         case 2:
-          Serial.println("Sabre");
+          Serial.println("Mode is Sabre");
           break;
       }
       //     Serial.println(currentMode);
@@ -238,7 +221,6 @@ void setup() {
       digitalWrite(modeLeds[0],  LOW);
       digitalWrite(modeLeds[1],  LOW);
       digitalWrite(modeLeds[2],  LOW);
-      RGB_blank();
 
       // turn on current mode light
       digitalWrite(modeLeds[currentMode],  HIGH);
@@ -253,39 +235,14 @@ void setup() {
 }
 
 
-//=============
-// ADC config
-//=============
-//void adcOpt() {
-//
-// the ADC only needs a couple of bits, the atmega is an 8 bit micro
-// so sampling only 8 bits makes the values easy/quicker to process
-// unfortunately this method only works on the Due.
-//analogReadResolution(8);
-
-// Data Input Disable Register
-// disconnects the digital inputs from which ever ADC channels you are using
-// an analog input will be float and cause the digital input to constantly
-// toggle high and low, this creates noise near the ADC, and uses extra
-// power Secondly, the digital input and associated DIDR switch have a
-// capacitance associated with them which will slow down your input signal
-// if you are sampling a highly resistive load
-//  DIDR0 = 0x7F;
-
-// set the prescaler for the ADCs to 16 this allowes the fastest sampling
-//  bitClear(ADCSRA, ADPS0);
-//  bitClear(ADCSRA, ADPS1);
-//  bitSet  (ADCSRA, ADPS2);
-//}
-
-
 //============
 // Main Loop
 //============
 void loop() 
 {
   beep();
-  // alisdair - moved down as testlights now flashes mode lights
+
+
   digitalWrite(modeLeds[currentMode], HIGH);
 
   Serial.println("# Starting.........");
@@ -295,6 +252,9 @@ void loop()
   // we get a 3-4% speed up on the loop this way
   while (1) 
   {
+
+    //Serial.print("TESTING: loop ");
+
     checkIfModeChanged();
     // read analog pins
     weaponA = analogRead(weaponPinA);
@@ -303,16 +263,24 @@ void loop()
     lameA   = analogRead(lamePinA);
     lameB   = analogRead(lamePinB);
 
-    signalHits(); // this has been updated for the following:
-    // if there has been a hit, send information to the scoreboard and do a short pause
-      // touch left
-      // touch right
-      // off target left
-      // off target right
+    Serial.print("Weapon A ADC: ");
+    Serial.print(weaponA);
+    Serial.print(", weapon B ADC: ");
+    Serial.print(weaponB);
+    Serial.print(", lame A / lame B ADC: ");
+    Serial.print(lameA);
+    Serial.print(" / ");
+    Serial.println(lameB); 
 
-    if      (currentMode == FOIL_MODE)  foil();
-    else if (currentMode == EPEE_MODE)  epee();
-    else if (currentMode == SABRE_MODE) sabre();
+
+    signalHits(); // if there has been a hit, send information to the touch light and do a short pause
+    
+    if(!lockedOut)
+    {
+      if      (currentMode == FOIL_MODE)  foil();
+      else if (currentMode == EPEE_MODE)  epee();
+      else if (currentMode == SABRE_MODE) sabre();
+    }
 
 #ifdef TEST_ADC_SPEED
     if (loopCount == 0) 
@@ -333,12 +301,18 @@ void loop()
 
 
 //=====================
-// Mode pin interrupt
+// Mode pin interrupt, enhanced to eliminate ISR signal "bouncing"
 //=====================
 void changeMode() 
 {
-  // set a flag to keep the time in the ISR to a min
-  modeJustChangedFlag = true;
+  // set a flag to keep the time in the ISR to a 
+  unsigned long interruptTime = millis();
+  //modeJustChangedFlag = true;
+  if (interruptTime - lastInterruptTime > 250) 
+  {
+    modeJustChangedFlag = true;
+    lastInterruptTime = interruptTime;
+  }
 }
 
 
@@ -347,49 +321,25 @@ void changeMode()
 //============================
 void setModeLeds() 
 {
-  if (currentMode == FOIL_MODE) 
-  {
-    digitalWrite(onTargetA, HIGH);
-  } 
-  else 
-  {
-    if (currentMode == EPEE_MODE) 
-    {
-      digitalWrite(onTargetB, HIGH);
-    } 
-    else 
-    {
-      if (currentMode == SABRE_MODE) 
-      {
-        digitalWrite(onTargetA, HIGH);
-        digitalWrite(onTargetB, HIGH);
-      }
-    }
-  }
-
-  // Alisdair
   digitalWrite(modeLeds[0],  LOW);
   digitalWrite(modeLeds[1],  LOW);
   digitalWrite(modeLeds[2],  LOW);
 
   // turn on current mode light
   digitalWrite(modeLeds[currentMode],  HIGH);
-  RGB_blue();
 
   buzz();
 
-  //delay(500);
-  digitalWrite(onTargetA, LOW); 
-  digitalWrite(onTargetB, LOW);
-  RGB_blank();
 }
 
 
 //========================
 // Run when mode changed
 //========================
-void checkIfModeChanged() {
-  if (modeJustChangedFlag) {
+void checkIfModeChanged() 
+{
+  if (modeJustChangedFlag) 
+  {
     //    if (digitalRead(modePin)) {
     if (currentMode == 2)
       currentMode = 0;
@@ -401,7 +351,8 @@ void checkIfModeChanged() {
 
 #ifdef DEBUG
     Serial.print("# Mode changed to: ");
-    switch (currentMode) {
+    switch (currentMode) 
+    {
       case 0:
         Serial.println("Foil");
         break;
@@ -425,38 +376,55 @@ void checkIfModeChanged() {
 //===================
 // Main foil method
 //===================
-void foil() {
+void foil() 
+{
 
   long now = micros();
   if (((hitOnTargA || hitOffTargA) && (depressAtime + lockout[0] < now)) ||
-      ((hitOnTargB || hitOffTargB) && (depressBtime + lockout[0] < now))) {
+      ((hitOnTargB || hitOffTargB) && (depressBtime + lockout[0] < now))) 
+  {
     lockedOut = true;
   }
 
   // weapon A
-  if (hitOnTargA == false && hitOffTargA == false) { // ignore if A has already hit
+  if (hitOnTargA == false && hitOffTargA == false) 
+  { // ignore if A has already hit
     // off target
-    if (900 < weaponA && lameB < 100) {
-      if (!depressedA) {
+    if (900 < weaponA && lameB < 100) 
+    {
+      if (!depressedA) 
+      {
         depressAtime = micros();
         depressedA   = true;
-      } else {
-        if (depressAtime + depress[0] <= micros()) {
+      } 
+      else 
+      {
+        if (depressAtime + depress[0] <= micros()) 
+        {
           hitOffTargA = true;
         }
       }
-    } else {
+    } 
+    else 
+    {
       // on target
-      if (400 < weaponA && weaponA < 600 && 400 < lameB && lameB < 600) {
-        if (!depressedA) {
+      if (400 < weaponA && weaponA < 600 && 400 < lameB && lameB < 600) 
+      {
+        if (!depressedA) 
+        {
           depressAtime = micros();
           depressedA   = true;
-        } else {
-          if (depressAtime + depress[0] <= micros()) {
+        } 
+        else 
+        {
+          if (depressAtime + depress[0] <= micros()) 
+          {
             hitOnTargA = true;
           }
         }
-      } else {
+      } 
+      else 
+      {
         // reset these values if the depress time is short.
         depressAtime = 0;
         depressedA   = 0;
@@ -465,29 +433,44 @@ void foil() {
   }
 
   // weapon B
-  if (hitOnTargB == false && hitOffTargB == false) { // ignore if B has already hit
+  if (hitOnTargB == false && hitOffTargB == false) 
+  { // ignore if B has already hit
     // off target
-    if (900 < weaponB && lameA < 100) {
-      if (!depressedB) {
+    if (900 < weaponB && lameA < 100) 
+    {
+      if (!depressedB) 
+      {
         depressBtime = micros();
         depressedB   = true;
-      } else {
-        if (depressBtime + depress[0] <= micros()) {
+      } 
+      else 
+      {
+        if (depressBtime + depress[0] <= micros()) 
+        {
           hitOffTargB = true;
         }
       }
-    } else {
+    } 
+    else 
+    {
       // on target
-      if (400 < weaponB && weaponB < 600 && 400 < lameA && lameA < 600) {
-        if (!depressedB) {
+      if (400 < weaponB && weaponB < 600 && 400 < lameA && lameA < 600) 
+      {
+        if (!depressedB) 
+        {
           depressBtime = micros();
           depressedB   = true;
-        } else {
-          if (depressBtime + depress[0] <= micros()) {
+        } 
+        else 
+        {
+          if (depressBtime + depress[0] <= micros()) 
+          {
             hitOnTargB = true;
           }
         }
-      } else {
+      } 
+      else 
+      {
         // reset these values if the depress time is short.
         depressBtime = 0;
         depressedB   = 0;
@@ -506,66 +489,77 @@ void epee()
   if ((hitOnTargA && (depressAtime + lockout[1] < now)) || (hitOnTargB && (depressBtime + lockout[1] < now))) 
   {
     lockedOut = true;
+    Serial.println("Locked out!!");
   }
-
-  // weapon A
-  //  no hit for A yet    && weapon depress    && opponent lame touched
-  if (hitOnTargA == false) 
+  else // this shouldn't be done if already locked out
   {
-    if (400 < weaponA && weaponA < 600 && 400 < lameA && lameA < 600) // are these ADCs?
+      // weapon A
+    //  no hit for A yet    && weapon depress    && opponent lame touched
+    if (hitOnTargA == false) 
     {
-      if (!depressedA) 
+      if (400 < weaponA && weaponA < 600 && 400 < lameA && lameA < 600) // are these ADCs?
       {
-        depressAtime = micros();
-        depressedA   = true;
+        if (!depressedA) 
+        {
+          depressAtime = micros();
+          depressedA   = true;
+          Serial.println("Depressed blade for fencer A");
+        } 
+        else 
+        {
+          if (depressAtime + depress[1] <= micros()) 
+          {
+            hitOnTargA = true;
+            Serial.println("Hit on target registered for fencer A");
+          }
+        }
+      }
+      else 
+      {
+        // reset these values if the depress time is short.
+        if (depressedA == true) 
+        {
+          depressAtime = 0;
+          depressedA   = 0;
+          Serial.println("Depress time is too short for fencer A, resetting ...");
+        }
+      }
+    }
+
+    // weapon B
+    //  no hit for B yet    && weapon depress    && opponent lame touched
+    if (hitOnTargB == false) 
+    {
+      if (400 < weaponB && weaponB < 600 && 400 < lameB && lameB < 600) 
+      {
+        if (!depressedB) 
+        {
+          depressBtime = micros();
+          depressedB   = true;
+          Serial.println("Depressed blade for fencer B");
+        } 
+        else 
+        {
+          if (depressBtime + depress[1] <= micros()) 
+          {
+            hitOnTargB = true;
+            Serial.println("Hit on target registered for fencer B");
+          }
+        }
       } 
       else 
       {
-        if (depressAtime + depress[1] <= micros()) 
+        // reset these values if the depress time is short.
+        if (depressedB == true) 
         {
-          hitOnTargA = true;
+          depressBtime = 0;
+          depressedB   = 0;
+          Serial.println("Depress time is too short for fencer B, resetting ...");
         }
       }
     }
-    else 
-    {
-      // reset these values if the depress time is short.
-      if (depressedA == true) 
-      {
-        depressAtime = 0;
-        depressedA   = 0;
-      }
-    }
   }
-
-  // weapon B
-  //  no hit for B yet    && weapon depress    && opponent lame touched
-  if (hitOnTargB == false) 
-  {
-    if (400 < weaponB && weaponB < 600 && 400 < lameB && lameB < 600) 
-    {
-      if (!depressedB) 
-      {
-        depressBtime = micros();
-        depressedB   = true;
-      } 
-      else {
-        if (depressBtime + depress[1] <= micros()) 
-        {
-          hitOnTargB = true;
-        }
-      }
-    } 
-    else 
-    {
-      // reset these values if the depress time is short.
-      if (depressedB == true) 
-      {
-        depressBtime = 0;
-        depressedB   = 0;
-      }
-    }
-  }
+  
 }
 
 
@@ -575,26 +569,34 @@ void epee()
 void sabre() 
 {
 
-
   long now = micros();
   if (((hitOnTargA || hitOffTargA) && (depressAtime + lockout[2] < now)) ||
-      ((hitOnTargB || hitOffTargB) && (depressBtime + lockout[2] < now))) {
+      ((hitOnTargB || hitOffTargB) && (depressBtime + lockout[2] < now))) 
+  {
     lockedOut = true;
   }
 
   // weapon A
-  if (hitOnTargA == false && hitOffTargA == false) { // ignore if A has already hit
+  if (hitOnTargA == false && hitOffTargA == false) 
+  { // ignore if A has already hit
     // on target
-    if (315 < weaponA && weaponA < 600 && 300 < lameB && lameB < 600) {
-      if (!depressedA) {
+    if (315 < weaponA && weaponA < 600 && 300 < lameB && lameB < 600) 
+    {
+      if (!depressedA) 
+      {
         depressAtime = micros();
         depressedA   = true;
-      } else {
-        if (depressAtime + depress[2] <= micros()) {
+      } 
+      else 
+      {
+        if (depressAtime + depress[2] <= micros()) 
+        {
           hitOnTargA = true;
         }
       }
-    } else {
+    } 
+    else 
+    {
       // reset these values if the depress time is short.
       depressAtime = 0;
       depressedA   = 0;
@@ -602,18 +604,26 @@ void sabre()
   }
 
   // weapon B
-  if (hitOnTargB == false && hitOffTargB == false) { // ignore if B has already hit
+  if (hitOnTargB == false && hitOffTargB == false) 
+  { // ignore if B has already hit
     // on target
-    if (315 < weaponB && weaponB < 600 && 300 < lameA && lameA < 600) {
-      if (!depressedB) {
+    if (315 < weaponB && weaponB < 600 && 300 < lameA && lameA < 600) 
+    {
+      if (!depressedB) 
+      {
         depressBtime = micros();
         depressedB   = true;
-      } else {
-        if (depressBtime + depress[2] <= micros()) {
+      } 
+      else 
+      {
+        if (depressBtime + depress[2] <= micros()) 
+        {
           hitOnTargB = true;
         }
       }
-    } else {
+    } 
+    else 
+    {
       // reset these values if the depress time is short.
       depressBtime = 0;
       depressedB   = 0;
@@ -631,39 +641,125 @@ void signalHits()
 
   if (lockedOut) 
   {
-    // writeDisplay();
-
-    // this will be handled by scoreboard
-    // digitalWrite(onTargetA,  hitOnTargA);
-    // digitalWrite(offTargetA, hitOffTargA);
-    // digitalWrite(offTargetB, hitOffTargB);
-    // digitalWrite(onTargetB,  hitOnTargB);
-    // digitalWrite(buzzerPin,  HIGH);
-
-    // send information to the scoreboard
-
     // fencer A = left fencer, fencer B = right fencer 
 
-    // digitalWrite(HITLEFT_SB,  hitOnTargA)  // touch for left fencer
-    // digitalWrite(HITRIGHT_SB, hitOnTargB) // touch for right fencer
-    // digitalWrite(OTLEFT_SB,   hitOffTargA)  // off target for right fencer
-    // digitalWrite(OTRIGHT_SB,  hitOffTargB)   // off target for left fencer
+   
+  
+    if(hitOnTargA)
+    {
+
+      //leftLightSerial.listen();
+      leftLightSerial.write('R');
+      Serial.println("There was a hit on target for fencer A");
+      ring();
 
 
+      /*
+      delay(10); // wait for byte to transmit back
+      if (leftLightSerial.available() > 0) 
+      {
+        Serial.print("Left Display Response: ");
+        Serial.println((char)leftLightSerial.read());
+      }*/
 
-#ifdef DEBUG
-    /*   String serData = String("# hitOnTargA  : ") + hitOnTargA  + "\n"
-                        + "# hitOffTargA : "  + hitOffTargA + "\n"
-                        + "# hitOffTargB : "  + hitOffTargB + "\n"
-                        + "# hitOnTargB  : "  + hitOnTargB  + "\n"
-                        + "# Locked Out  : "  + lockedOut   + "\n";
+    }
+    else if((hitOffTargA) && (currentMode == FOIL_MODE))
+    {
 
-       Serial.println(serData);
-    */
-    //      writeDisplay();
 
-#endif
+      //leftLightSerial.listen();
+      leftLightSerial.write('W');
+      Serial.println("There was a hit off target for fencer A");
+      ring();
+      /*
+      delay(10); // wait for byte to transmit back
+      if (leftLightSerial.available() > 0) 
+      {
+        Serial.print("Left Display Response: ");
+        Serial.println((char)leftLightSerial.read());
+      }*/
+    }
+
+    if(hitOnTargB)
+    {
+
+      //rightLightSerial.listen();
+      rightLightSerial.write('G');
+      Serial.println("There was a hit on target for fencer B");
+      ring();
+      /*
+      delay(10);
+
+      if (rightLightSerial.available() > 0) 
+      {
+        Serial.print("Right Display Response: ");
+        Serial.println((char)rightLightSerial.read());
+      }*/
+
+    }
+    else if((hitOffTargB) && (currentMode == FOIL_MODE))
+    {
+
+      //rightLightSerial.listen();
+
+      rightLightSerial.write('W');
+      Serial.println("There was a hit off target for fencer B");
+      ring();
+
+
+      /*
+      delay(10);
+
+      if (rightLightSerial.available() > 0) 
+      {
+        Serial.print("Right Display Response: ");
+        Serial.println((char)rightLightSerial.read());
+      }/*
+    }
+    
+    
+    /*
+    String l_sym = "";
+    String r_sym = "";
+    
+    if (hitOnTargA) l_sym = "R";
+    else if(hitOffTargA)  l_sym = "W";
+    else{ l_sym = "O"; }
+
+    if (hitOnTargB) r_sym = "R";
+    else if(hitOffTargB)  r_sym = "W";
+    else{ r_sym = "O"; }
+
+    megaSerial.write((l_sym + r_sym).c_str());
+
+    // wait to get response from mega
+    if (megaSerial.available() > 0) 
+    {
+      char cmd = ""; 
+      while(cmd != 'RESET')
+      {
+        char cmd = megaSerial.read();
+      }
+    }
+
+    // turn off the lights after short delay
+    leftLightSerial.write('O');
+    rightLightSerial.write('O');
+  
     resetValues();
+
+    */
+
+
+
+
+    delay(4000);
+
+    leftLightSerial.write('O');
+    rightLightSerial.write('O');
+    resetValues();
+
+
   }
 }
 
@@ -671,21 +767,11 @@ void signalHits()
 //======================
 // Reset all variables
 //======================
-void resetValues() {
+void resetValues() 
+{
   delay(BUZZERTIME);             // wait before turning off the buzzer
   digitalWrite(buzzerPin,  LOW);
   delay(LIGHTTIME - BUZZERTIME); // wait before turning off the lights
-  digitalWrite(onTargetA,  LOW);
-  digitalWrite(offTargetA, LOW);
-  digitalWrite(offTargetB, LOW);
-  digitalWrite(onTargetB,  LOW);
-  digitalWrite(shortLEDA,  LOW);
-  digitalWrite(shortLEDB,  LOW);
-
-  //alisdair - turn off mode lights
-  //  digitalWrite(modeLeds[0],  LOW);
-  //  digitalWrite(modeLeds[1],  LOW);
-  //  digitalWrite(modeLeds[2],  LOW);
 
   lockedOut    = false;
   depressAtime = 0;
@@ -699,178 +785,26 @@ void resetValues() {
   hitOffTargB = false;
 
   delay(100);
-  RGB_blank();
 }
 
-
-//==============
-// Test lights
-//==============
-void testLights() {
-
-  RGB_blank();
-
-  digitalWrite(onTargetB,  HIGH);
-  delay(100);
-  digitalWrite(onTargetB,  LOW);
-  digitalWrite(offTargetB, HIGH);
-  delay(100);
-  digitalWrite(offTargetB, LOW);
-  digitalWrite(modeLeds[1],  HIGH);
-  delay(100);
-  digitalWrite(modeLeds[1],  LOW);
-  digitalWrite(modeLeds[0],  HIGH);
-  delay(100);
-  digitalWrite(modeLeds[0],  LOW);
-
-  digitalWrite(modeLeds[2],  HIGH);
-  delay(100);
-  digitalWrite(modeLeds[2],  LOW);
-
-  digitalWrite(offTargetA, HIGH);
-  delay(100);
-  digitalWrite(offTargetA, LOW);
-  digitalWrite(onTargetA,  HIGH);
-  delay(100);
-  digitalWrite(onTargetA,  LOW);
-
-  digitalWrite(offTargetA, HIGH);
-  digitalWrite(offTargetB, HIGH);
-  delay(500);
-  digitalWrite(offTargetA, LOW);
-  digitalWrite(offTargetB, LOW);
-
-
-  digitalWrite(onTargetA,  HIGH);
-  digitalWrite(onTargetB,  HIGH);
-  delay(500);
-  digitalWrite(onTargetA,  LOW);
-  digitalWrite(onTargetB,  LOW);
-
-  digitalWrite(modeLeds[0],  HIGH);
-  digitalWrite(modeLeds[2],  HIGH);
-  digitalWrite(modeLeds[1],  HIGH);
-  delay(500);
-  digitalWrite(modeLeds[0],  LOW);
-  digitalWrite(modeLeds[2],  LOW);
-  digitalWrite(modeLeds[1],  LOW);
-
-  buzz();
-
-
-  Serial.println("RGB LEDs");
-
-  RGB_blank();
-  fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 0, 200, 0));
-  fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 200, 0, 0));
-  FastLED.show();
-
-  delay(800);
-  RGB_blank();
-
-  fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 200, 200, 200));
-
-  fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 200, 200, 200));
-  FastLED.show();
-
-  delay(800);
-  RGB_blank();
-
-  RGB_blue();
-
-
-  kludge();
-  FastLED.show();
-
-  buzz();
-  Serial.println("... strip end" );
-
-}
 
 void buzz() 
 {
   tone(buzzerPin, 500, 100);
+}
+void ring() 
+{
+  tone(buzzerPin, 500, 1000);
 }
 void beep() 
 {
   tone(buzzerPin, 1000, 500);
 }
 
-// Alisdair: the following writes a two character code to the serial interface that is used by the wireless display
-//           It also light s the LED strips or panels if the yare attached.
 
-void writeDisplay() 
+
+void status() 
 {
-
-  if ( hitOnTargA ) 
-  {
-    Serial.println("GH");
-    fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 0, 200, 0));
-  }
-  if ( hitOffTargA ) 
-  {
-    Serial.println("GM");
-    fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 200, 200, 200));
-  }
-  if ( hitOffTargB ) 
-  {
-    Serial.println("RM");
-    fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 200, 200, 200));
-  }
-  if ( hitOnTargB ) 
-  {
-    Serial.println("RH");
-    fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 200, 0, 0));
-  }
-
-  // LED STRIP
-  kludge();
-  FastLED.show();
-
-}
-
-
-// Alisdair .. the following lines are for addressable LEDs.
-//             Arduino UNO is pretty good with these, but expect random LEDs being lit if you rewrite for
-//             ESP8266 or ESP32 (their wireless interrupts interfere with writing to LEDs)
-
-
-
-void RGB_blank() 
-{
-
-  Serial.println("Clear LED strips");
-
-  fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 0, 0, 0));
-  fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 0, 0, 0));
-  FastLED.show();
-}
-
-void RGB_blue() 
-{
-
-  Serial.println("Blue LED strips");
-
-  fill_solid( RedFencerLEDs,   NUM_LEDS_PER_STRIP, CRGB( 0, 0, 2));
-  fill_solid( GreenFencerLEDs, NUM_LEDS_PER_STRIP, CRGB( 0, 0, 2));
-  FastLED.show();
-}
-
-
-void kludge() 
-{
-
-//  fill_solid( RedFencerLEDs,   3, CRGB( 0, 0, 8));
-//  fill_solid( GreenFencerLEDs, 3, CRGB( 0, 0, 8));
-
-}
-
-
-
-// Alisdair .. call status(); if you want to see values written to serial at any point in the code
-// Alisdair .. comes in useful for troubleshooting
-
-void status() {
 
 
   Serial.println("======================================");
@@ -904,3 +838,6 @@ void status() {
 
   delay(1000);
 }
+
+
+

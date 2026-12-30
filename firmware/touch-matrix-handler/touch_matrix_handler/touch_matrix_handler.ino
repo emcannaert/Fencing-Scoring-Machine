@@ -1,15 +1,15 @@
-#include <Adafruit_NeoPixel.h>
+//#include <Adafruit_NeoPixel.h>
+#include <Colorduino.h>
 
 #define PIN 6        // data pin connected to LED matrix
 #define NUMPIXELS 64 // total number of LEDs in the matrix
 
-Adafruit_NeoPixel pixels(NUMPIXELS, PIN, NEO_GRB + NEO_KHZ800);
+//Adafruit_NeoPixel pixels(NUMPIXELS, PIN, NEO_GRB + NEO_KHZ800);
 
 void setup() 
 {
-  pixels.begin();
-  pixels.show(); // Initialize all pixels to 'off'
-  Serial.begin(9600);  // match the controller baud rate
+  Colorduino.Init(); // Initializes the DM163 driver
+  Serial.begin(9600); 
 }
 
 void loop() 
@@ -18,30 +18,40 @@ void loop()
   {
     char cmd = Serial.read();
 
-    uint32_t color;
-
-    switch (cmd) 
+    // Choose colors based on the command
+    if      (cmd == 'R') 
     {
-      case 'R': 
-        color = pixels.Color(255, 0, 0); // Red
-        break;
-      case 'G':
-        color = pixels.Color(0, 255, 0); // Green
-        break;
-      case 'W':
-        color = pixels.Color(255, 255, 255); // White
-        break;
-      case 'O': 
-        color = pixels.Color(0, 0, 0); // Off
-        break;
-      default:
-        return; // ignore unknown commands
+      fillMatrix(255, 0, 0);      // Red
+      Serial.print("R");
     }
-
-    // set all pixels to the selected color
-    for (int i = 0; i < NUMPIXELS; i++) 
+    else if (cmd == 'G')
     {
-      pixels.setPixelColor(i, color);
+      fillMatrix(0, 255, 0);      // Green
+      Serial.print("G");
+    } 
+    else if (cmd == 'W')
+    {
+      fillMatrix(255, 255, 255);  // White
+      Serial.print("W");
     }
-    pixels.show();
+    else if (cmd == 'O')
+    {
+      fillMatrix(0, 0, 0);        // Off
+      Serial.print("O");
+    } 
   }
+
+}
+
+// Helper function t o update the Colorduino's 8x8 grid
+void fillMatrix(unsigned char r, unsigned char g, unsigned char b) 
+{
+  for (unsigned char x = 0; x < 8; x++) 
+  {
+    for (unsigned char y = 0; y < 8; y++) 
+    {
+      Colorduino.SetPixel(x, y, r, g, b);
+    }
+  }
+  Colorduino.FlipPage(); // push to the LEDs
+}
