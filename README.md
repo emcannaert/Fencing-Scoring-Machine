@@ -73,7 +73,7 @@ Contains the Arduino sketches and supporting code for the two main control modul
 
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/<your-username>/fencing-scoring-machine.git
+git clone https://github.com/emcannaert/fencing-scoring-machine.git
 ```
 
 ### 2. Upload firmware
@@ -109,4 +109,6 @@ The `touch-handler` code includes or references portions from the [`three_weapon
 
 ## 🙌 Acknowledgments
 
-- **three_weapon_box** — for some of the foundational touch detection logic.  
+- **three_weapon_box** — for most of the foundational touch detection logic.  
+
+All other code and schematics were developed by Ethan Cannaert.

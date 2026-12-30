@@ -53,7 +53,8 @@ constexpr uint8_t HITRIGHT_PIN = 41;
 constexpr uint8_t OTLEFT_PIN   = 43;
 constexpr uint8_t OTRIGHT_PIN  = 45;
 
-
+constexpr uint16_t ON_DURATION = LIGHT_LENGTH;
+static bool clearedOnesDigit = false;
 
 
 ///////////
@@ -79,7 +80,7 @@ constexpr uint16_t ONE_SECOND_MILLIS     = 1000;
 constexpr uint16_t SOUND_MILLIS          = 200; // 200 ms for beep sound to go off 
 constexpr uint16_t SOUND_MILLIS_LONG     = 2000; // 200 ms for beep sound to go off 
 constexpr uint16_t MATCH_LENGTH          = 20;
-constexpr uint8_t  POSTTOUCHPAUSETIME    = 3000;
+constexpr uint16_t  POSTTOUCHPAUSETIME    = 5000;
 
 
 unsigned long previousMillis_clock       = 0;
@@ -137,7 +138,8 @@ struct State
   bool OTLeft                 = false; // off-target for left fencer was registered by touch handler
   bool OTRight                = false; // off-target for right fencer was registered by touch handler
   bool doPostTouchPause       = false;
-  float touch_time_millis     = 0;    // time at which touch occurred
+
+  unsigned long touch_time_millis = 0;  // was float — millis() values should be unsigned long
 
   bool light_left_matrix      = false;
   bool light_right_matrix     = false;
@@ -263,7 +265,7 @@ void translateIR() // program the behavior of the IR codes received from remote
 
 void checkScoreReset()
 {
-    if((STATE.reset_scores == 1) && ( (currentMillis - previousMillis_reset_score) > 1500)) // if button was pressed, but it has been more than 1.5 seconds, reset this value
+  if((STATE.reset_scores == 1) && ( (currentMillis - previousMillis_reset_score) > 1500)) // if button was pressed, but it has been more than 1.5 seconds, reset this value
   {
     STATE.reset_scores = 0;
   }
@@ -274,17 +276,18 @@ void checkScoreReset()
     STATE.reset_scores = 0;
     STATE.playSound = true;
   }
-  else if((STATE.reset_time > 0) && (STATE.isBreak))
+
+  if((STATE.reset_time > 0) && (STATE.isBreak))
   {
     // if it is a break and the reset time button is pressed, skip break and prepare next period
     STATE.timeLeft = 0;
     STATE.updateTime = true;
   }
-  
-  if((STATE.reset_time == 1) && (  (currentMillis - previousMillis_reset_time) > 1500)) // if button was pressed, but it has been more than 1.5 seconds, reset this value
+  else if((STATE.reset_time == 1) && (  (currentMillis - previousMillis_reset_time) > 1500)) // if button was pressed, but it has been more than 1.5 seconds, reset this value
   {
     STATE.reset_time = 0;
   }
+
   else if(STATE.reset_time >= 2)
   {
     STATE.timeLeft = (float)MATCH_LENGTH;
@@ -308,22 +311,34 @@ void doScoreUpdate()
     int right_tens = SCORE.current_score_right/10;
     int right_ones = SCORE.current_score_right%10;
 
-    for(uint8_t row = 0; row<8; row++)
-    { 
-      // if changed, update the left score
-      if(STATE.score_left_changed)
-      {
-        if ( (left_tens == 0) && (left_tens != (SCORE.previous_score_left/10) ) ) ls.clearDisplay(1);
-        else if ( left_tens != (SCORE.previous_score_left/10) ) ls.setRow(1, row,  pgm_read_byte(&numbers[left_tens][row]));   // score tens left 
-        if (left_ones != (SCORE.previous_score_left%10) ) ls.setRow(0, row, pgm_read_byte(& numbers[left_ones][row]));         // score ones left
-      }
-     if(STATE.score_right_changed)
-      {
-        if ( (right_tens == 0) && (right_tens != (SCORE.previous_score_right/10) ) ) rs.clearDisplay(1);
-        else if ( right_tens != (SCORE.previous_score_right/10) ) rs.setRow(1, row,  pgm_read_byte(&numbers[right_tens][row]));   // score tens right 
-        if (right_ones != (SCORE.previous_score_right%10) ) rs.setRow(0, row,  pgm_read_byte(&numbers[right_ones][row]));         // score ones right
-      }
-    }   
+    if (STATE.score_left_changed) {
+        if (left_tens == 0 && left_tens != SCORE.previous_score_left/10)
+            ls.clearDisplay(1);  // once, before the row loop
+    }
+    if (STATE.score_right_changed) {
+      if (right_tens == 0 && right_tens != SCORE.previous_score_right/10)
+          rs.clearDisplay(1);
+    }
+    for (uint8_t row = 0; row < 8; row++) 
+    {
+        if (STATE.score_left_changed) 
+        {
+            if (left_tens != 0 && left_tens != SCORE.previous_score_left/10)
+                ls.setRow(1, row, pgm_read_byte(&numbers[left_tens][row]));
+            if (left_ones != SCORE.previous_score_left%10)
+                ls.setRow(0, row, pgm_read_byte(&numbers[left_ones][row]));
+        }
+        if (STATE.score_right_changed) 
+        {
+            if (right_tens != 0 && right_tens != SCORE.previous_score_right/10)
+                rs.setRow(1, row, pgm_read_byte(&numbers[right_tens][row]));
+            if (right_ones != SCORE.previous_score_right%10)
+                rs.setRow(0, row, pgm_read_byte(&numbers[right_ones][row]));
+        }    
+    }
+
+
+
     SCORE.previous_score_left  = SCORE.current_score_left;
     SCORE.previous_score_right = SCORE.current_score_right;
 
@@ -334,99 +349,75 @@ void doScoreUpdate()
   return;
 }
 
-void postTouchDelay()
-{
-  STATE.doPostTouchPause = false;
-  delay(POSTTOUCHPAUSETIME);
-  return;
-}
-
 void doTimeUpdate()
 {
-  ///////////////////////////////
-  // do final updating of time //
-  ///////////////////////////////
-
   if(STATE.updateTime)
   {
+    clearedOnesDigit = false;
     STATE.timeLeft_int = (int) STATE.timeLeft;
     formattedTime timeLeft_form{STATE.timeLeft_int};
+
+    // Hoist clearDisplay BEFORE the row loop
+    if (timeLeft_form.minutes_tens == 0 && timeLeft_form.minutes_tens != STATE.previousTimeForm.minutes_tens)
+      lc.clearDisplay(3);
 
     for(int row=0; row<8; row++)
     {
       if (timeLeft_form.minutes_tens != STATE.previousTimeForm.minutes_tens)
       {
-        if( timeLeft_form.minutes_tens == 0)  lc.clearDisplay(3); 
-        else {lc.setRow(3, row,  pgm_read_byte(&numbers[timeLeft_form.minutes_tens][row]));   } // time left minutes tens 
+        if(timeLeft_form.minutes_tens != 0)
+          lc.setRow(3, row, pgm_read_byte(&numbers[timeLeft_form.minutes_tens][row]));
       }
-      if(timeLeft_form.minutes_ones != STATE.previousTimeForm.minutes_ones) lc.setRow(2, row,  pgm_read_byte(&numbers[timeLeft_form.minutes_ones][row]));  // time left minutes ones
-      if(timeLeft_form.seconds_tens != STATE.previousTimeForm.seconds_tens) lc.setRow(1, row,  pgm_read_byte(&numbers[timeLeft_form.seconds_tens][row]));  // time left seconds tens
-      if(timeLeft_form.seconds_ones != STATE.previousTimeForm.seconds_ones) lc.setRow(0, row,  pgm_read_byte(&numbers[timeLeft_form.seconds_ones][row]));  // time left seconds ones
+      if(timeLeft_form.minutes_ones != STATE.previousTimeForm.minutes_ones)
+        lc.setRow(2, row, pgm_read_byte(&numbers[timeLeft_form.minutes_ones][row]));
+      if(timeLeft_form.seconds_tens != STATE.previousTimeForm.seconds_tens)
+        lc.setRow(1, row, pgm_read_byte(&numbers[timeLeft_form.seconds_tens][row]));
+      if(timeLeft_form.seconds_ones != STATE.previousTimeForm.seconds_ones)
+        lc.setRow(0, row, pgm_read_byte(&numbers[timeLeft_form.seconds_ones][row]));
     }
     STATE.updateTime = false;
-    STATE.previousTime = STATE.timeLeft; 
+    STATE.previousTime = STATE.timeLeft;
     STATE.previousTimeForm = timeLeft_form;
   }
   else if (STATE.updateTimeThreeDigits)
   {
+    // clearDisplay(0) already hoisted via the clearedOnesDigit flag
+    if (!clearedOnesDigit) { lc.clearDisplay(0); clearedOnesDigit = true; }
 
-    // get formatted 3-digit time to draw
-    unsigned int intPart = (int)STATE.timeLeft;        
+    unsigned int intPart = (int)STATE.timeLeft;
     unsigned int fracPart = (int)((STATE.timeLeft - intPart) * 100);
+    uint8_t d1 = intPart / 10;
+    uint8_t d2 = intPart % 10;
+    uint8_t d3 = fracPart / 10;
+    uint8_t d4 = 0;
 
-    uint8_t d1 = intPart / 10;    
-    uint8_t d2 = intPart % 10;    
-    uint8_t d3 = fracPart / 10;   
-    uint8_t d4 = 0;  //fracPart % 10;   // force this to be 0 so it is not drawn
+    unsigned int intPart_prev = (int)STATE.previousTime;
+    unsigned int fracPart_prev = (int)((STATE.previousTime - intPart_prev) * 100);
+    uint8_t d1_prev = intPart_prev / 10;
+    uint8_t d2_prev = intPart_prev % 10;
+    uint8_t d3_prev = fracPart_prev / 10;
+    uint8_t d4_prev = 0;
 
-    unsigned int intPart_prev = (int)STATE.previousTime ;        
-    unsigned int fracPart_prev = (int)((STATE.previousTime  - intPart_prev) * 100);
-
-    uint8_t d1_prev = intPart_prev / 10;    
-    uint8_t d2_prev = intPart_prev % 10;    
-    uint8_t d3_prev = fracPart_prev / 10;   
-    uint8_t d4_prev = 0;       // fracPart_prev % 10;   // force this to be 0 so it is not drawn
-
-    
-    // DEBUG_PRINT("d1 is ");
-    // DEBUG_PRINTLN(d1);
-    // DEBUG_PRINT("d2 is ");
-    // DEBUG_PRINTLN(d2);
-    // DEBUG_PRINT("d3 is ");
-    // DEBUG_PRINTLN(d3);
-    // DEBUG_PRINT("d4 is ");
-    // DEBUG_PRINTLN(d4);
-
-    // DEBUG_PRINT("d1_prev is ");
-    // DEBUG_PRINTLN(d1_prev);
-    // DEBUG_PRINT("d2_prev is ");
-    // DEBUG_PRINTLN(d2_prev);
-    // DEBUG_PRINT("d3_prev is ");
-    // DEBUG_PRINTLN(d3_prev);
-    // DEBUG_PRINT("d4_prev is ");
-    // DEBUG_PRINTLN(d4_prev);
+    // Hoist clearDisplay for d1 BEFORE the row loop
+    if (d1 != d1_prev && d1 == 0)
+      lc.clearDisplay(3);
 
     for(int row=0; row<8; row++)
-    { 
-      if(d1 !=  d1_prev  )
-      {
-        if(d1 == 0) lc.clearDisplay(3); 
-        else { lc.setRow(3, row,  pgm_read_byte(&numbers[d1][row]));  }    // time left minutes tens
-      }
-
-      if(d2 != d2_prev) lc.setRow(2, row,  pgm_read_byte(&numbers[d2][row]));  // time left minutes ones
-      if(d3 != d3_prev) lc.setRow(1, row,  pgm_read_byte(&numbers[d3][row]));  // time left seconds tens
-      
-      if(d4 != d4_prev) 
-      {
-        if(d4 == 0) lc.clearDisplay(0);
-        else { lc.setRow(0, row,  pgm_read_byte(&numbers[d4][row])); }  // time left seconds ones
-      }
-    } 
+    {
+      if (d1 != d1_prev && d1 != 0)
+        lc.setRow(3, row, pgm_read_byte(&numbers[d1][row]));
+      if (d2 != d2_prev)
+        lc.setRow(2, row, pgm_read_byte(&numbers[d2][row]));
+      if (d3 != d3_prev)
+        lc.setRow(1, row, pgm_read_byte(&numbers[d3][row]));
+      // d4 always 0, so this never fires; lc module 0 handled by clearedOnesDigit above
+    }
     STATE.updateTimeThreeDigits = false;
     STATE.previousTime = STATE.timeLeft;
   }
 }
+
+
 void makeLongSound()
 {
   /////////////////////////////////////////////////////////////////////////
@@ -499,7 +490,7 @@ void doPeriodLightUpdate()
 
     for(uint8_t row = 0; row<8; row++)
     { 
-      period_disp.setRow(1, row,  pgm_read_byte(&numbers[STATE.period][row]));
+      period_disp.setRow(0, row, pgm_read_byte(&numbers[STATE.period][row]));
     }
 
     STATE.updatePeriodLight = false; 
@@ -865,18 +856,22 @@ void loop()
   // get current time 
   currentMillis = millis();
 
-  /////////////////////////////////////////////////////
-  // Read in touch information from other controller //
-  /////////////////////////////////////////////////////
 
-  checkTouches();
+  if (!STATE.doPostTouchPause)
+  {
 
-  ////////////////////////
-  //// HANDLE TOUCHES ////
-  ////////////////////////
+    /////////////////////////////////////////////////////
+    // Read in touch information from other controller //
+    /////////////////////////////////////////////////////
 
-  handleTouches();
+    checkTouches();
 
+    ////////////////////////
+    //// HANDLE TOUCHES ////
+    ////////////////////////
+
+    handleTouches();
+  }
   ////////////////////////////////////////
   // read in any IR signals from remote //
   ////////////////////////////////////////
@@ -1037,8 +1032,10 @@ void loop()
   // Do Post-touch Delay //
   /////////////////////////
 
-  if (STATE.doPostTouchPause) postTouchDelay();
-
+  if (STATE.doPostTouchPause && (currentMillis - STATE.touch_time_millis >= POSTTOUCHPAUSETIME))
+  {
+    STATE.doPostTouchPause = false;
+  }
 
 
 
